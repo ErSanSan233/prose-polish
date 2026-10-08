@@ -8,3 +8,15 @@ services:
       - "3333:3000"
     environment:
       - MODE=1
+      # 密钥推荐用环境变量传入，不要写进镜像
+      # - TONGYI_API_KEY=sk-xxxxxxxx
+      # - DEEPSEEK_API_KEY=sk-xxxxxxxx
+      # - CUSTOM_BASE_URL=https://api.openai.com/v1
+      # - CUSTOM_API_KEY=sk-xxxxxxxx
+      # - CUSTOM_MODEL=gpt-3.5-turbo
+    # 也可以挂载 .env（格式见 .env.example）
+    # env_file:
+    #   - .env
+    # 或者使用宿主机上的 config.js
+    # volumes:
+    #   - ./config.js:/app/config.js:ro

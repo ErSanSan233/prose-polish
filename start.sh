@@ -28,10 +28,11 @@ read -p "请输入选项 (1-3): " choice
 case $choice in
     1)
         echo -e "\n${BLUE}正在启动完整模式...${NC}"
-        # 检查是否存在 config.js
-        if [ ! -f "config.js" ]; then
-            echo -e "\n${GREEN}提示：${NC}检测到没有 config.js 文件"
-            read -p "是否要从 config.example.js 创建一个? (y/n): " create_config
+        # 检查是否存在 config.js 或 .env
+        if [ ! -f "config.js" ] && [ ! -f ".env" ]; then
+            echo -e "\n${GREEN}提示：${NC}检测到没有 config.js，也没有 .env 文件"
+            echo -e "你也可以复制 .env.example 为 .env 来配置密钥（优先级高于 config.js）。"
+            read -p "是否要从 config.example.js 创建 config.js? (y/n): " create_config
             if [ "$create_config" = "y" ]; then
                 cp config.example.js config.js
                 echo "已创建 config.js，请记得配置你的API密钥！"

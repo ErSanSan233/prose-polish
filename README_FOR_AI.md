@@ -2,6 +2,28 @@
 
 本文档由AI生成，用以记录项目中的设计细节，以及帮助后续的AI开发。如果你是AI，请谨慎地阅读以下内容，对于用户的问题，可能在这里找到答案。如果用户要求你对此项目做二次开发，尽量保证你的二次开发不与现有细节冲突。
 
+### ⚠️ 动手前必读（2026-10-08 更新，这些是踩过坑的硬约束）
+
+1. **前端不要 `import config.js`。**
+   该文件由服务端读取，历史上出现过两种写法：浏览器用的 ES Module（`export const CONFIG`）
+   和服务端用的 CommonJS（`module.exports`）。一旦把它 import 进浏览器，只要格式不匹配，
+   `script.js` 整个模块就会加载失败，症状是**页面能打开但所有按钮都点不动**。
+   前端需要的配置一律走 `GET /api/config`。
+
+2. **密钥不下发到浏览器。**
+   需要密钥的逻辑放在 `server.js` 的 `/api/chat` 里，前端只传 `provider` / `model` / `messages`。
+
+3. **前端请求在线模型一律用相对路径 `/api/chat`。**
+   不要写死 `http://localhost:3000`，否则从外部访问部署好的站点时，
+   浏览器会去连访问者自己的 3000 端口，报 `Failed to fetch`。
+
+4. **服务端静态目录是白名单制。**
+   `server.js` 的 `STATIC_ALLOW_LIST` 只放行 `index.html`、`script.js`、`styles/`、`js/`、`img/`、`icon/`、`sample/`。
+   新增前端目录必须同步加正则，否则线上会 403。
+
+5. **不要修改 `config.example.js`。**
+   零基础用户会照着录屏一步步操作，该文件的任何变动都会造成困惑。补充说明请写进 `README.md`。
+
 ### 设计理念
 本项目采用类似苹果设计风格的界面，追求简洁、优雅且易用的用户体验。整个界面采用左右两栏布局：
 - 左侧：提示词编辑区，包含可复用的提示词卡片
@@ -27,6 +49,13 @@
    - 成功色：#00b894（成功状态）
    - 中性色：文本、边框和背景
 
+4. **输出区（左侧栏底部）**
+   - AI 的回复默认按 Markdown 渲染，右上角有「渲染 / 原文」切换
+   - 渲染使用 `js/markdownRenderer.js`，规则是**先转义 HTML 再渲染**，因此 AI 返回的内容不会变成可执行脚本
+   - 无论是渲染态还是原文态，`lastRawOutput` 始终保存原始 Markdown，
+     拖拽输出区时导出的是这份纯文本，保证拖到右侧的段落卡片里不含标签
+   - 流式输出过程中先按纯文本累积（逐块渲染代价高），流结束后再整体渲染一次
+
 ### 样式系统
 为保持界面一致性和可维护性，我们建立了完整的样式系统：
 
@@ -47,6 +76,27 @@
    - 统一的间距变量
 
 ### 文件结构
+
+```
+prose-polish/
+├── index.html            # 唯一页面，按顺序引入 styles/ 下的样式与 script.js
+├── script.js             # 前端主逻辑（ES Module）：卡片交互、模型选择、流式请求
+├── server.js             # Express 服务端：静态白名单 + /api/config + /api/chat 代理
+├── server-config.js      # 服务端配置读取：环境变量 > .env > config.js（Node 专用，CommonJS）
+├── config.example.js     # 配置示例（请勿修改该文件）
+├── config.js             # 本地实际配置，已被 .gitignore / .dockerignore 排除
+├── .env.example / .env   # 推荐的密钥配置方式，同样不进仓库
+├── js/                   # 前端模块
+│   ├── promptCard.js     # 提示词卡片与卡片管理器、导入导出
+│   ├── markdownHandler.js# 右侧段落卡片的创建、拖拽、Markdown 文件导入
+│   ├── markdownRenderer.js# 输出区的 Markdown 渲染（先转义再渲染，防 XSS）
+│   ├── connectionManager.js# 插头/插座连线与 SVG 连线管理
+│   └── customDialogs.js  # showAlert / showConfirm
+├── styles/               # 样式（见下）
+├── sample/               # 示例数据：端午的鸭蛋.md、prompt-cards.json
+└── img/ icon/            # 图片资源
+```
+
 ```
 styles/
 ├── base.css          # 基础样式
@@ -66,22 +116,46 @@ styles/
     └── ports.css     # 连接样式
 ```
 
+> Markdown 渲染结果使用的 `.markdown-body` 样式定义在 `base.css` 末尾（通用样式）。
+> 输出区的「渲染 / 原文」切换按钮样式在 `layout.css` 的 `.output-toolbar` / `.output-mode-switch`。
+
 ### 开发者指南
 1. **样式修改**
    - 主题修改：编辑 `base.css` 中的变量
    - 布局调整：修改 `layout.css`
    - 组件更新：修改 `components` 下对应文件
 2. **依赖说明**
-   - axios: 1.7.9
+   - express: 4.21.2（静态服务 + 接口）
    - cors: 2.8.5
-   - express: 4.21.2
-   - live-server: 1.2.2
+   - live-server: 1.2.2（仅本地模式 `npm run dev` 使用）
+   - axios: 仍留在 package.json，但**代码里已不再引用**——服务端改用 Node 内置 `fetch` 转发请求。
+     如需清理依赖，可安全移除 axios。
 3. **API 配置**
    - 所有前端文件在根目录
    - `server.js` 处理 API 代理（`/api/chat`），密钥只保存在服务端，绝不下发到浏览器
    - 密钥配置在 `.env`（推荐）或 `config.js`，由 `server-config.js` 读取，优先级：环境变量 > `.env` > `config.js`
    - 前端通过 `GET /api/config` 获取非敏感配置（系统提示词 + 已配置的模型）
    - **前端不要 `import config.js`**，该文件由服务端读取，模块格式不一致会导致整个脚本加载失败
+
+4. **运行模式与请求链路**
+   ```
+   完整模式 npm start (server.js)
+     浏览器 ──GET  /api/config──> server.js   （下发系统提示词 + 哪些模型已配置）
+     浏览器 ──POST /api/chat────> server.js ──> 通义 / DeepSeek / 自定义模型（密钥在此注入）
+     浏览器 ──POST localhost:11434──> Ollama  （本地模型，浏览器直连）
+
+   本地模式 npm run dev (live-server)
+     没有服务端：/api/config 不可用 → 在线模型不可用，仅 Ollama 可用
+   ```
+   - 前端用「能否访问 `/api/config`」判断当前模式，不依赖 hostname。
+   - `/api/chat` 支持流式（SSE）透传：服务端把上游的 `text/event-stream` 直接 pipe 给浏览器。
+   - 前端解析流式响应时**必须按整行处理**：`script.js` 里的 `streamLines()` 会用缓冲区拼接，
+     因为一个网络分片可能在任意位置切断一行 JSON，直接 `JSON.parse(chunk)` 会静默丢字。
+
+5. **容易踩的坑**
+   - 新增前端目录 → 记得同步 `server.js` 的 `STATIC_ALLOW_LIST`。
+   - 往前端塞密钥 → 违反安全底线，且 `config.js` 已被服务端挡在 403 后面。
+   - 用 `innerHTML` 拼接卡片内容或提示词 → 已有 XSS 先例，统一用 `textContent`。
 
 ### 使用指南
 
@@ -132,9 +206,30 @@ npm install
 ```
 
 2. **端口被占用**
-修改 `server.js` 中的端口号
+默认 3000，可用环境变量覆盖，不需要改代码：
+```bash
+PORT=8080 npm start
+```
 
-3. **重启服务**
+3. **页面能打开，但所有按钮都没反应**
+   打开浏览器控制台，几乎一定是 `script.js` 这个模块加载失败：
+   - 检查是否有 `import ... from './config.js'`（前端不应加载它）
+   - 检查控制台是否有 `does not provide an export named 'CONFIG'` 之类的模块错误
+   - 修复方式：移除该 import，改用 `GET /api/config`
+
+4. **访问某个静态文件返回 403**
+   该文件不在 `server.js` 的 `STATIC_ALLOW_LIST` 白名单里（`config.js`、`.env`、`node_modules/`、`.git/` 属于**故意**拦截）。
+   如果是新增的前端目录，在白名单里补一条正则。
+
+5. **从外网访问时在线模型报 `Failed to fetch`**
+   前端请求的应是相对路径 `/api/chat`。若代码里出现 `http://localhost:3000` 之类的绝对地址，
+   外部访问时浏览器会去连访问者自己的本机端口。
+
+6. **AI 输出少字 / 断在半句**
+   流式解析没有按整行处理。请使用 `script.js` 中的 `streamLines()`，
+   不要在 `reader.read()` 的循环里直接 `JSON.parse(chunk)`。
+
+7. **重启服务**
 ```bash
 # 停止服务
 Ctrl + C
