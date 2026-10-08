@@ -23,3 +23,7 @@ Thumbs.db
 .env
 .env.local
 .env.*.local 
+
+# WorkBuddy 本地工作目录（含 AI 工作记忆、会话数据，不属于项目源码）
+.workbuddy/
+**/.workbuddy/
