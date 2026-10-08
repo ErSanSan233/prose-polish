@@ -64,6 +64,13 @@ prose-polish是一个通过拖拽卡片的方式即可于AI交互的工具，专
 
 - 复制 `config.example.js` ，并将新文件重命名为 `config.js`
 - 根据其中的备注，配置至少一个在线模型的 API Key
+- （推荐）也可以复制 `.env.example` 为 `.env`，在其中填写密钥，优先级高于 `config.js`
+
+> 安全提示
+>
+> - 密钥只保存在服务端：`config.js` 与 `.env` 都不会被浏览器加载，也不会通过任何接口下发到前端。
+> - 服务端只对外提供 `index.html`、`script.js`、`styles/`、`js/`、`img/`、`icon/`、`sample/`，其余文件（含 `config.js`、`.env`、`node_modules/`、`.git/`）一律返回 403。
+> - 请勿把填好密钥的 `config.js` 提交到公开仓库或打进镜像，仓库已通过 `.gitignore` 与 `.dockerignore` 默认排除。
 
 ### 启动项目
 
@@ -99,14 +106,12 @@ bash start.sh
 ###  选择启动模式并访问
 
 - 完整模式（选项1）：支持所有功能
-  - 访问地址：http://localhost:3000
-  - 使用 localhost 以支持完整的服务器功能
+  - 由 `npm start`（server.js）启动，在线模型经由服务端的 `/api/chat` 代理调用
   - 适用于：需要使用在线API或本地模型的场景
   - 需要：如使用在线API，需配置相应的API Key
 
 - 本地模式（选项2）：使用Ollama本地模型
-  - 访问地址：http://127.0.0.1:3000
-  - 使用 IP 地址以确保与 Ollama API 的最佳兼容性
+  - 由 `npm run dev`（live-server）启动，没有服务端，此时在线API不可用
   - 适用于：
     - 无需联网使用
     - 对数据隐私性要求高
@@ -132,10 +137,11 @@ bash start.sh
 
 - Ollama 端口配置：如果Ollama端口发生变化，请于 `script.js` 中的`OLLAMA_BASE_URL`项修改。
 
-- 虽然 localhost 和 127.0.0.1 都指向本机，但我们在不同模式下使用不同的地址是为了：
-  1. 确保完整模式下的服务器功能正常运行
-  1. 保持与 Ollama 本地API（使用 127.0.0.1:11434）的一致性
-  1. 避免在本地模式下不必要的 DNS 解析
+- 前端不再加载 `config.js`：`script.js` 通过 `GET /api/config` 获取系统提示词与可用模型，密钥始终留在服务端。这样即使 `config.js` 缺失或格式写错，页面也能正常渲染和交互。
+
+- 在线模型的请求一律走相对路径 `/api/chat`，由服务端转发。这样部署到任何域名/IP 都能正常工作，不需要在前端写死 `localhost:3000`。
+
+- 虽然 localhost 和 127.0.0.1 都指向本机，但完整模式与本地模式的区别在于**启动方式**（server.js 还是 live-server），前端通过能否访问 `/api/config` 来判断当前处于哪种模式，不再依赖访问地址。
 
 
 #### 通过Docker部署
@@ -165,6 +171,17 @@ bash start.sh
 
 
 ## 🔧 更新日志
+
+#### 2025-10-08
+
+- 修复部署后所有按钮无响应的问题：前端不再直接 `import config.js`，改由 `/api/config` 下发非敏感配置
+- 密钥不再下发到浏览器：在线模型改由服务端 `/api/chat` 代理转发
+- 静态目录改为白名单，`config.js`、`.env`、`node_modules/`、`.git/` 等不再暴露在公网
+- 支持用 `.env` 配置密钥（优先级高于 `config.js`）
+- 修复在线模型从外网访问时报 `Failed to fetch` 的问题：请求地址改为相对路径
+- AI 输出支持 Markdown 渲染，并可在「渲染 / 原文」间切换
+- 修复流式响应在分片边界处丢字的问题
+- 修复提示词卡片内容与对话框的 XSS 隐患，统一改为 `textContent` 写入
 
 #### 2025-02-28
 

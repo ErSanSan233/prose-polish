@@ -73,8 +73,8 @@ export class PromptCard {
         }
 
         // 更新显示内容
-        this.element.querySelector('h3').textContent = this.title;
-        this.element.querySelector('.card-prompt').innerHTML = this.prompt;
+        this.element.querySelector('h3').textContent = this.title ?? '';
+        this.element.querySelector('.card-prompt').textContent = this.prompt ?? '';
     }
 
     createCardElement() {
@@ -82,25 +82,19 @@ export class PromptCard {
         card.className = 'prompt-card';
         card.id = this.id;
         
-        // 创建卡片内容，使用HTML转义来防止XSS攻击
-        const escapeHtml = (unsafe) => {
-            return unsafe
-                .replace(/&/g, "&amp;")
-                .replace(/</g, "&lt;")
-                .replace(/>/g, "&gt;")
-                .replace(/"/g, "&quot;")
-                .replace(/'/g, "&#039;");
-        };
-        
+        // 创建卡片内容。标题与提示词一律用 textContent 写入，
+        // 不做 HTML 拼接，避免导入的卡片数据里夹带脚本（XSS）。
         card.innerHTML = `
             <div class="card-actions">
                 <button class="edit-btn">✎</button>
                 <button class="delete-btn">✕</button>
             </div>
-            <h3>${escapeHtml(this.title)}</h3>
-            <div class="card-prompt">${this.prompt}</div>
+            <h3></h3>
+            <div class="card-prompt"></div>
             <div class="port-container"></div>
         `;
+        card.querySelector('h3').textContent = this.title ?? '';
+        card.querySelector('.card-prompt').textContent = this.prompt ?? '';
 
         // 创建端口
         const portContainer = card.querySelector('.port-container');
@@ -374,14 +368,18 @@ export class PromptCardManager {
         dialog.innerHTML = `
             <div class="dialog-content">
                 <h3>${cardId ? '编辑提示词' : '新建提示词'}</h3>
-                <input type="text" id="edit-title" placeholder="标题" value="${card.title || ''}">
-                <textarea id="edit-prompt" placeholder="提示词内容" rows="4">${card.prompt || ''}</textarea>
+                <input type="text" id="edit-title" placeholder="标题">
+                <textarea id="edit-prompt" placeholder="提示词内容" rows="4"></textarea>
                 <div class="dialog-buttons">
                     <button id="save-edit">保存</button>
                     <button id="cancel-edit">取消</button>
                 </div>
             </div>
         `;
+
+        // 用 value 赋值而非拼接 HTML，避免提示词里的引号/尖括号破坏结构
+        dialog.querySelector('#edit-title').value = card.title ?? '';
+        dialog.querySelector('#edit-prompt').value = card.prompt ?? '';
 
         document.body.appendChild(dialog);
 
@@ -419,7 +417,7 @@ export function exportCards() {
     const cards = document.querySelectorAll('.prompt-card');
     const cardsData = Array.from(cards).map(card => ({
         title: card.querySelector('h3').textContent,
-        prompt: card.querySelector('.card-prompt').innerHTML
+        prompt: card.querySelector('.card-prompt').textContent
     }));
 
     const blob = new Blob([JSON.stringify(cardsData, null, 2)], { type: 'application/json' });

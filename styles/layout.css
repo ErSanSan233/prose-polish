@@ -121,6 +121,42 @@ header h1 {
     max-height: 200px;
 }
 
+/* 输出区工具条 */
+.output-toolbar {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: var(--spacing-sm);
+}
+
+.output-mode-switch {
+    display: inline-flex;
+    background-color: var(--color-bg-secondary);
+    border-radius: var(--radius-md);
+    padding: 2px;
+    gap: 2px;
+}
+
+.output-mode-button {
+    border: none;
+    background: transparent;
+    color: var(--color-text-secondary);
+    font-size: 12px;
+    padding: 3px 10px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: all 0.2s;
+}
+
+.output-mode-button:hover {
+    color: var(--color-text-primary);
+}
+
+.output-mode-button.active {
+    background-color: var(--color-bg-primary);
+    color: var(--color-primary);
+    box-shadow: var(--shadow-sm);
+}
+
 .output-content {
     flex: 1;
     overflow-y: auto;

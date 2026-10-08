@@ -2,14 +2,19 @@ import { showAlert, showConfirm } from './js/customDialogs.js';
 import { PromptCardManager } from './js/promptCard.js';
 import { MarkdownHandler } from './js/markdownHandler.js';
 import { ConnectionManager } from './js/connectionManager.js';
-import { CONFIG } from './config.js';
 import { initializeCardManagement } from './js/promptCard.js';
+import { renderMarkdown } from './js/markdownRenderer.js';
 
+// 注意：这里不再 import ./config.js。
+// config.js 同时被浏览器（ES Module）和服务端（Node）使用，一旦写成
+// module.exports 形式，浏览器端的 import 会直接抛错，导致整个 script.js
+// 加载失败、页面上所有按钮都失去响应（issue #14）。
+// 现在前端只从服务端的 /api/config 拉取「非敏感」配置。
 
 // Ollama配置
 const OLLAMA_BASE_URL = 'http://localhost:11434'; //可在此处修改端口
 
-// 模型配置
+// 模型配置（上游地址与密钥已移到 server.js，前端只需知道模型名）
 const MODEL_CONFIG = {
     DEEPSEEK: {
         BASE_URL: 'https://api.deepseek.com/v1',
@@ -20,20 +25,61 @@ const MODEL_CONFIG = {
     }
 };
 
-// 检测是否为开发模式
-const isDevelopment = window.location.hostname === '127.0.0.1';
+// 是否存在 Node 服务端（npm start 启动的完整模式）。
+// 用探测 /api/config 的方式判断，比看 hostname 可靠：
+// - npm start（server.js）  -> 有服务端，在线模型走 /api/chat 代理
+// - npm run dev（live-server）-> 无服务端，在线模型不可用，仅 Ollama 可用
+let serverAvailable = false;
+let configLoadPromise = null;
 
-// 更新配置
-const API_CONFIG = {
-    TONGYI_API_KEY: CONFIG.TONGYI_API_KEY,
-    API_URL: isDevelopment ? null : 'http://localhost:3000/api/chat',
-    DEEPSEEK_API_KEY: CONFIG.DEEPSEEK_API_KEY,
-    CUSTOM_MODEL: CONFIG.CUSTOM_MODEL,
-    SYSTEM_MESSAGE: CONFIG.SYSTEM_MESSAGE
+// 默认系统提示词。服务端配置加载成功后会被覆盖。
+const DEFAULT_SYSTEM_MESSAGE = {
+    role: 'system',
+    content: '你是一个专业的文字编辑，熟知中国的出版规范，精通编校质量标准。同时，对于任何请求，你都会直接给出结果，不会做过多的解释。'
 };
 
+// 更新配置（不再保存任何 API 密钥，密钥只存在于服务端）
+const API_CONFIG = {
+    // 统一使用相对路径，部署到任意域名/端口都能正确访问自己的服务端（issue #13）
+    API_URL: '/api/chat',
+    CUSTOM_MODEL: null,
+    SYSTEM_MESSAGE: DEFAULT_SYSTEM_MESSAGE,
+    configuredModels: { tongyi: false, deepseek: false, custom: false }
+};
+
+/**
+ * 从服务端拉取「非敏感」配置（系统提示词 + 哪些模型已配置）。
+ * 关键：任何失败都不能抛到外面。之前前端直接 import config.js，
+ * 一旦该文件格式不对，整个模块加载失败，页面所有按钮都会失灵（issue #14）。
+ */
+async function loadServerConfig() {
+    try {
+        const response = await fetch('/api/config', { headers: { Accept: 'application/json' } });
+        if (!response.ok) throw new Error(`服务端返回 ${response.status}`);
+
+        const data = await response.json();
+        serverAvailable = true;
+
+        if (data.SYSTEM_MESSAGE && typeof data.SYSTEM_MESSAGE.content === 'string') {
+            API_CONFIG.SYSTEM_MESSAGE = data.SYSTEM_MESSAGE;
+        }
+        if (data.configuredModels && typeof data.configuredModels === 'object') {
+            API_CONFIG.configuredModels = { ...API_CONFIG.configuredModels, ...data.configuredModels };
+        }
+    } catch (error) {
+        serverAvailable = false;
+        console.info('[config] 未检测到服务端（本地模式）：在线模型不可用，仅可使用 Ollama 本地模型。');
+    }
+    return serverAvailable;
+}
+
+/** 确保配置只加载一次，并在真正需要时再等待结果 */
+function ensureServerConfig() {
+    if (!configLoadPromise) configLoadPromise = loadServerConfig();
+    return configLoadPromise;
+}
+
 // DOM 元素
-const promptCards = document.querySelectorAll('.prompt-card');
 const submitButton = document.getElementById('submit-prompt');
 const promptOutput = document.getElementById('prompt-output');
 const cardContainer = document.querySelector('.prompt-cards');
@@ -52,11 +98,55 @@ window.connectionManager = connectionManager;
 window.addEventListener('resize', () => connectionManager.updateConnections());
 window.addEventListener('scroll', () => connectionManager.updateConnections());
 
+// 输出区状态
+// 占位文案：这些状态下输出区不可拖拽
+const PLACEHOLDER_OUTPUTS = new Set(['等待第一次提交...', 'AI思考中...']);
+let lastRawOutput = '';                 // 最近一次输出的原始 Markdown 文本
+let outputRenderMode = 'render';        // 'render' = 按 Markdown 渲染，'raw' = 原始文本
+
+// 渲染输出内容（渲染模式下保留原始文本，方便拖拽/复制时取用纯文本）
+function setOutputContent(rawText) {
+    lastRawOutput = rawText ?? '';
+
+    if (!lastRawOutput) {
+        promptOutput.textContent = '';
+        return;
+    }
+
+    if (outputRenderMode === 'render') {
+        promptOutput.innerHTML = renderMarkdown(lastRawOutput);
+        promptOutput.classList.add('markdown-body');
+    } else {
+        promptOutput.textContent = lastRawOutput;
+        promptOutput.classList.remove('markdown-body');
+    }
+
+    promptOutput.scrollTop = promptOutput.scrollHeight;
+}
+
+// 流式输出时追加内容（逐块渲染代价较高，故流式过程中先按纯文本累积，结束后再渲染）
+function appendOutputContent(chunk) {
+    lastRawOutput += chunk;
+    promptOutput.textContent = lastRawOutput;
+    promptOutput.scrollTop = promptOutput.scrollHeight;
+}
+
+// 切换渲染 / 原文
+function setOutputRenderMode(mode) {
+    outputRenderMode = mode;
+    document.querySelectorAll('.output-mode-button').forEach((button) => {
+        button.classList.toggle('active', button.dataset.mode === mode);
+    });
+    setOutputContent(lastRawOutput);
+}
+
 // 设置拖拽功能
 // 拖拽开始时记录内容
 promptOutput.addEventListener('dragstart', (e) => {
-    const content = promptOutput.textContent.trim();
-    if (content && content !== '等待第一次提交...' && content !== 'AI思考中...') {
+    const content = lastRawOutput.trim();
+
+    // 占位状态（尚未产生有效输出）不允许拖拽
+    if (content && !PLACEHOLDER_OUTPUTS.has(content)) {
         e.dataTransfer.setData('text/plain', content);
         // 添加拖拽效果
         promptOutput.style.opacity = '0.5';
@@ -186,15 +276,17 @@ submitButton.addEventListener('click', async () => {
         
         console.log('提示词:', prompt);
 
+        lastRawOutput = '';
         promptOutput.textContent = 'AI思考中...';
         submitButton.disabled = true;
 
         const response = await callAIAPI(prompt, modelInfo.model);
-        promptOutput.textContent = response;
+        setOutputContent(response ?? '');
     } catch (error) {
-        promptOutput.textContent = `错误：${error.message}`;
+        setOutputContent(`错误：${error.message}`);
     } finally {
-        submitButton.disabled = false;
+        // 仅在仍有选中卡片时恢复可用
+        submitButton.disabled = !cardManager.selectedCard;
     }
 });
 
@@ -296,17 +388,17 @@ function showCustomModelDialog() {
             <h3>配置自定义模型</h3>
             <div class="form-group">
                 <label for="base-url">Base URL</label>
-                <input type="text" id="base-url" placeholder="例如：https://api.openai.com/v1" value="${API_CONFIG.CUSTOM_MODEL?.BASE_URL || ''}">
+                <input type="text" id="base-url" placeholder="例如：https://api.openai.com/v1">
                 <div class="hint">API 服务器的基础 URL</div>
             </div>
             <div class="form-group">
                 <label for="api-key">API Key</label>
-                <input type="password" id="api-key" placeholder="输入你的 API Key" value="${API_CONFIG.CUSTOM_MODEL?.API_KEY || ''}">
-                <div class="hint">用于认证的 API 密钥</div>
+                <input type="password" id="api-key" placeholder="输入你的 API Key">
+                <div class="hint">用于认证的 API 密钥，仅提交给你的服务端转发</div>
             </div>
             <div class="form-group">
                 <label for="model-name">模型名称</label>
-                <input type="text" id="model-name" placeholder="例如：gpt-3.5-turbo" value="${API_CONFIG.CUSTOM_MODEL?.MODEL || ''}">
+                <input type="text" id="model-name" placeholder="例如：gpt-3.5-turbo">
                 <div class="hint">要使用的模型标识符</div>
             </div>
             <div class="custom-model-buttons">
@@ -316,6 +408,14 @@ function showCustomModelDialog() {
         </div>
     `;
 
+    // 回填已有配置（用 value 赋值而非拼接 HTML，避免特殊字符破坏结构）
+    const customConfig = API_CONFIG.CUSTOM_MODEL;
+    if (customConfig) {
+        dialog.querySelector('#base-url').value = customConfig.BASE_URL || '';
+        dialog.querySelector('#api-key').value = customConfig.API_KEY || '';
+        dialog.querySelector('#model-name').value = customConfig.MODEL || '';
+    }
+
     // 保存按钮事件
     dialog.querySelector('.save-btn').addEventListener('click', () => {
         const baseUrl = dialog.querySelector('#base-url').value.trim();
@@ -324,26 +424,17 @@ function showCustomModelDialog() {
 
         if (!baseUrl || !apiKey || !model) return showAlert('请填写所有必要信息');
 
-        // 更新配置
+        // 更新配置（仅保存在当前会话的前端状态中，请求由服务端转发）
         API_CONFIG.CUSTOM_MODEL = {
             BASE_URL: baseUrl,
             API_KEY: apiKey,
             MODEL: model
         };
 
-        // 提示用户保存配置到 config.js
-        const configText = 
-`请将以下配置复制到你的 config.js 文件中的 CUSTOM_MODEL 部分：
-
-CUSTOM_MODEL: {
-    BASE_URL: '${baseUrl}',
-    API_KEY: '${apiKey}',
-    MODEL: '${model}'
-},`;
-        
-        console.log('新的自定义模型配置：');
-        console.log(configText);
-        showAlert('配置已更新！请记得将新的配置保存到 config.js 文件中。\n配置信息已输出到控制台，你可以直接复制使用。').then(() => {
+        showAlert(
+            '配置已生效（仅本次会话）。\n' +
+            '如需长期保存，请在服务端把它写入 .env 或 config.js 的 CUSTOM_MODEL 部分。'
+        ).then(() => {
             dialog.remove();
         });
     });
@@ -527,6 +618,121 @@ function initializeModelSelector() {
     });
 }
 
+// ---------- 流式响应工具 ----------
+
+/**
+ * 按行产出响应体文本。
+ * 之前的实现直接对整个 chunk 做 JSON.parse，一旦 chunk 边界切断了一行 JSON
+ * 就会静默丢字，这里用缓冲区拼好整行再产出。
+ */
+async function* streamLines(response) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) yield line;
+    }
+
+    buffer += decoder.decode();
+    if (buffer) yield buffer;
+}
+
+/** 解析 OpenAI 兼容的 SSE 流（通义千问 / DeepSeek / 自定义模型） */
+async function readChatStream(response, onDelta) {
+    let result = '';
+
+    for await (const line of streamLines(response)) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+
+        const data = trimmed.slice(5).trim();
+        if (!data || data === '[DONE]') {
+            if (data === '[DONE]') break;
+            continue;
+        }
+
+        try {
+            const parsed = JSON.parse(data);
+            const delta = parsed.choices?.[0]?.delta || {};
+            // 推理模型（如 DeepSeek-R1）的思维链放在 reasoning_content
+            const content = delta.content || delta.reasoning_content || '';
+            if (content) {
+                result += content;
+                onDelta(content);
+            }
+        } catch (error) {
+            // 忽略无法解析的片段，避免中断整个流
+        }
+    }
+
+    return result;
+}
+
+/** 解析 Ollama 的 NDJSON 流（每行一个 JSON） */
+async function readOllamaStream(response, onDelta) {
+    let result = '';
+
+    for await (const line of streamLines(response)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+
+        try {
+            const chunk = JSON.parse(trimmed);
+            if (chunk.response) {
+                result += chunk.response;
+                onDelta(chunk.response);
+            }
+            if (chunk.done) break;
+        } catch (error) {
+            // 忽略非 JSON 行
+        }
+    }
+
+    return result;
+}
+
+/** 读取上游错误信息（响应可能不是 JSON） */
+async function readErrorMessage(response, fallback) {
+    const text = await response.text().catch(() => '');
+    try {
+        const parsed = JSON.parse(text);
+        return parsed.error?.message || parsed.message || text || fallback;
+    } catch (error) {
+        return text || fallback;
+    }
+}
+
+/** 通过服务端代理调用在线模型；密钥只保存在服务端 */
+async function requestViaProxy({ provider, model, message, custom, onDelta }) {
+    const response = await fetch(API_CONFIG.API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            provider,
+            model,
+            custom,
+            messages: [
+                API_CONFIG.SYSTEM_MESSAGE,
+                { role: 'user', content: message }
+            ],
+            stream: true
+        })
+    });
+
+    if (!response.ok) {
+        throw new Error(await readErrorMessage(response, `请求失败（${response.status}）`));
+    }
+
+    return readChatStream(response, onDelta);
+}
+
 // 修改 callAIAPI 函数
 async function callAIAPI(message, model) {
     const modelInfo = window.getCurrentModel();
@@ -557,27 +763,10 @@ async function callAIAPI(message, model) {
                 throw new Error(`Ollama API调用失败: ${errorData.error || '未知错误'}`);
             }
 
-            // 处理流式响应
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder('utf-8');
-            let result = '';
+            lastRawOutput = '';
             promptOutput.textContent = '';
-            const processStream = async () => {
-                while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) break;
-                    try{
-                        const chunk = JSON.parse(decoder.decode(value, { stream: true }));
-                        if(chunk.response) {
-                            result += chunk.response;
-                            promptOutput.textContent += chunk.response;
-                            promptOutput.scrollTop = promptOutput.scrollHeight;
-                        }
-                    } catch { }
-                }
-                return result;
-            };
-            return processStream();
+
+            return readOllamaStream(response, (chunk) => appendOutputContent(chunk));
         } catch (error) {
             if (error.message.includes('Failed to fetch')) {
                 throw new Error('无法连接到 Ollama 服务。请确保：\n1. Ollama 已安装\n2. 已运行 `ollama serve`\n3. 选择的模型已经下载并运行');
@@ -586,215 +775,63 @@ async function callAIAPI(message, model) {
         }
     }
     
-    // 在本地模式下，除了 Ollama 外的其他模型都使用模拟数据
-    if (isDevelopment) {
-        console.log('本地模式');
-        return `[本地模式] 当前仅支持本地的 Ollama 模型。如需调用在线API，请切换到在线API模式，即访问 http://localhost:3000 而不是 http://127.0.0.1:3000`;
+    // 没有 Node 服务端（npm run dev 启动的本地模式）时，在线模型不可用
+    await ensureServerConfig();
+    if (!serverAvailable) {
+        return `[本地模式] 当前仅支持本地的 Ollama 模型。如需调用在线 API，请用 npm start 启动完整模式（server.js 提供 /api/chat 代理）。`;
     }
 
-    // 其他模型的处理逻辑保持不变
+    // 在线模型统一走服务端代理：
+    // 1) 使用相对路径 /api/chat，部署到任何域名/IP 都能访问到自己的服务端（issue #13）
+    // 2) API 密钥只保存在服务端，不再随前端代码下发到浏览器（issue #14）
+    const resetOutput = () => {
+        lastRawOutput = '';
+        promptOutput.textContent = '';
+    };
+
     if (modelInfo.model === 'custom') {
-        if (!API_CONFIG.CUSTOM_MODEL?.BASE_URL) {
-            throw new Error('自定义模型未配置');
+        const customConfig = API_CONFIG.CUSTOM_MODEL;
+        if (!customConfig?.BASE_URL && !API_CONFIG.configuredModels.custom) {
+            throw new Error('自定义模型未配置，请先在模型菜单中填写 Base URL / API Key / 模型名称');
         }
 
-        try {
-            const response = await fetch(`${API_CONFIG.CUSTOM_MODEL.BASE_URL}/chat/completions`, {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Bearer ${API_CONFIG.CUSTOM_MODEL.API_KEY}`,
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    model: API_CONFIG.CUSTOM_MODEL.MODEL,
-                    messages: [
-                        API_CONFIG.SYSTEM_MESSAGE,
-                        {
-                            role: 'user',
-                            content: message
-                        }
-                    ],
-                    stream: true,
-                })
-            });
-
-            if (!response.ok) {
-                const errorData = await response.json();
-                console.error('自定义模型 API 错误:', errorData);
-                throw new Error(`API调用失败: ${errorData.error?.message || '未知错误'}`);
-            }
-
-            // 处理流式响应
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder('utf-8');
-            let result = '';
-            promptOutput.textContent = '';
-            const processStream = async () => {
-                while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) break;
-                    try {
-                        const chunk = decoder.decode(value, { stream: true });
-                        const lines = chunk.split('\n').filter(line => line.trim() !== '');
-                        for (const line of lines) {
-                            if (line.startsWith("data: ")) {
-                                const data = line.slice(6).trim();
-                                if (data === "[DONE]") return result;
-                                try {
-                                    const parsedData = JSON.parse(data);
-                                    const content = parsedData.choices[0]?.delta?.content || '';
-                                    result += content;
-                                    promptOutput.textContent += content;
-                                    promptOutput.scrollTop = promptOutput.scrollHeight;
-                                } catch { }
-                            }
-                        }
-                    } catch { }
-                }
-            };
-            return processStream();
-        } catch (error) {
-            throw error;
-        }
-    } else if (modelInfo.model === 'tongyi') {
-        try {
-            const response = await fetch("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", {
-                method: 'POST',
-                headers: {
-                    'Authorization': API_CONFIG.TONGYI_API_KEY,
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    model: 'qwen-plus',
-                    messages: [
-                        API_CONFIG.SYSTEM_MESSAGE,
-                        {
-                            role: 'user',
-                            content: message
-                        }
-                    ],
-                    stream: true,
-                    stream_options:{
-                        include_usage: true
-                    }
-                })
-            });
-
-            if (!response.ok) {
-                const errorData = await response.json();
-                console.error('通义千问 API 错误:', errorData);
-                throw new Error(`API调用失败: ${errorData.message || '未知错误'}`);
-            }
-
-            // 处理流式响应
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder('utf-8');
-            let result = '';
-            promptOutput.textContent = '';
-            const processStream = async () => {
-                while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) break;
-                    try {
-                        const chunk = decoder.decode(value, { stream: true });
-                        const lines = chunk.split('\n').filter(line => line.trim() !== '');
-                        for (const line of lines) {
-                            if (line.startsWith("data: ")) {
-                                const data = line.slice(6).trim();
-                                if (data === "[DONE]") return result;
-                                try {
-                                    const parsedData = JSON.parse(data);
-                                    const content = parsedData.choices?.[0]?.delta?.content || '';
-                                    result += content;
-                                    promptOutput.textContent += content;
-                                    promptOutput.scrollTop = promptOutput.scrollHeight;
-                                } catch { }
-                            }
-                        }
-                    } catch { }
-                }
-            };
-            return processStream();
-        } catch (error) {
-            throw error;
-        }
-    } else if (modelInfo.model === 'deepseek-v3' || modelInfo.model === 'deepseek-r1') {
-        if (!API_CONFIG.DEEPSEEK_API_KEY) {
-            throw new Error('DeepSeek API 密钥未配置');
-        }
-
-        const modelName = modelInfo.model === 'deepseek-v3' ? 
-            MODEL_CONFIG.DEEPSEEK.MODELS.V3 : 
-            MODEL_CONFIG.DEEPSEEK.MODELS.R1;
-
-        try {
-            const response = await fetch(`${MODEL_CONFIG.DEEPSEEK.BASE_URL}/chat/completions`, {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Bearer ${API_CONFIG.DEEPSEEK_API_KEY}`,
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    model: modelName,
-                    messages: [
-                        {
-                            role: 'system',
-                            content: API_CONFIG.SYSTEM_MESSAGE.content
-                        },
-                        {
-                            role: 'user',
-                            content: message
-                        }
-                    ],
-                    stream: true,
-                    stream_options:{
-                        include_usage: true
-                    }
-                })
-            });
-
-            if (!response.ok) {
-                const errorData = await response.json();
-                console.error('DeepSeek API 错误:', errorData);
-                throw new Error(`API调用失败: ${errorData.error?.message || '未知错误'}`);
-            }
-
-            // 处理流式响应
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder('utf-8');
-            let result = '';
-            promptOutput.textContent = '';
-            const processStream = async () => {
-                while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) break;
-                    try {
-                        const chunk = decoder.decode(value, { stream: true });
-                        const lines = chunk.split('\n').filter(line => line.trim() !== '');
-                        for (const line of lines) {
-                            if (line.startsWith("data: ")) {
-                                const data = line.slice(6).trim();
-                                console.log(data);
-                                if (data === "[DONE]") return result;
-                                try {
-                                    const parsedData = JSON.parse(data);
-                                    // const content = parsedData.choices?.[0]?.delta?.content || ''; // 换成这个可以去掉思维链
-                                    const content = parsedData.choices?.[0]?.delta?.content || parsedData.choices?.[0]?.delta?.reasoning_content || '';
-                                    result += content;
-                                    promptOutput.textContent += content;
-                                    promptOutput.scrollTop = promptOutput.scrollHeight;
-                                } catch { }
-                            }
-                        }
-                    } catch { }
-                }
-            };
-            return processStream();
-        } catch (error) {
-            throw error;
-        }
+        resetOutput();
+        return requestViaProxy({
+            provider: 'custom',
+            model: customConfig?.MODEL || undefined,
+            message,
+            // 用户在前端填写的自定义配置会交给自己的服务端转发，不会落到第三方
+            custom: customConfig ? {
+                baseUrl: customConfig.BASE_URL,
+                apiKey: customConfig.API_KEY,
+                model: customConfig.MODEL
+            } : undefined,
+            onDelta: (chunk) => appendOutputContent(chunk)
+        });
     }
-    
+
+    if (modelInfo.model === 'tongyi') {
+        resetOutput();
+        return requestViaProxy({
+            provider: 'tongyi',
+            model: 'qwen-plus',
+            message,
+            onDelta: (chunk) => appendOutputContent(chunk)
+        });
+    }
+
+    if (modelInfo.model === 'deepseek-v3' || modelInfo.model === 'deepseek-r1') {
+        resetOutput();
+        return requestViaProxy({
+            provider: 'deepseek',
+            model: modelInfo.model === 'deepseek-v3'
+                ? MODEL_CONFIG.DEEPSEEK.MODELS.V3
+                : MODEL_CONFIG.DEEPSEEK.MODELS.R1,
+            message,
+            onDelta: (chunk) => appendOutputContent(chunk)
+        });
+    }
+
     return mockApiCall(message, model);
 }
 
@@ -803,41 +840,12 @@ document.addEventListener('DOMContentLoaded', () => {
     initializeCardManagement();
     // 初始化模型选择器
     initializeModelSelector();
-    
-    // ... existing initialization code ...
+
+    // 预热：尽早探测服务端，拿到系统提示词与可用模型
+    ensureServerConfig();
+
+    // 输出区「渲染 / 原文」切换（issue #16，初始状态由 HTML 的 .active 决定）
+    document.querySelectorAll('.output-mode-button').forEach((button) => {
+        button.addEventListener('click', () => setOutputRenderMode(button.dataset.mode));
+    });
 });
-
-// 修改 PromptCardManager 类中的 selectCard 函数
-function selectCard(cardId) {
-    if (!cardId) return;
-
-    // 如果点击的是当前已选中的卡片，则取消选中
-    if (this.selectedCard?.id === cardId) {
-        this.selectedCard = null;
-        document.querySelectorAll('.prompt-card').forEach(card => {
-            card.classList.remove('selected');
-        });
-        if (this.onCardSelected) {
-            this.onCardSelected(null);
-        }
-        return;
-    }
-
-    const allCards = this.container.querySelectorAll('.prompt-card');
-    allCards.forEach(card => card.classList.remove('selected'));
-
-    this.selectedCard = null;
-
-    const cardElement = document.getElementById(cardId);
-    if (cardElement) {
-        const card = this.cards.get(cardId);
-        if (card) {
-            cardElement.classList.add('selected');
-            this.selectedCard = card;
-        }
-    }
-    
-    if (this.onCardSelected) {
-        this.onCardSelected(this.selectedCard);
-    }
-} 

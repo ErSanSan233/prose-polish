@@ -78,8 +78,10 @@ styles/
    - live-server: 1.2.2
 3. **API 配置**
    - 所有前端文件在根目录
-   - `server.js` 处理 API 代理
-   - API 密钥配置在 `script.js`
+   - `server.js` 处理 API 代理（`/api/chat`），密钥只保存在服务端，绝不下发到浏览器
+   - 密钥配置在 `.env`（推荐）或 `config.js`，由 `server-config.js` 读取，优先级：环境变量 > `.env` > `config.js`
+   - 前端通过 `GET /api/config` 获取非敏感配置（系统提示词 + 已配置的模型）
+   - **前端不要 `import config.js`**，该文件由服务端读取，模块格式不一致会导致整个脚本加载失败
 
 ### 使用指南
 

@@ -95,13 +95,21 @@ function showAlert(message, title) {
 
         dialog.innerHTML = `
         <div class="alert-content">
-          ${title ? `<h3>${title}</h3>` : ''}
-          <div class="alert-message">${message}</div>
+          <h3 hidden></h3>
+          <div class="alert-message"></div>
           <div class="alert-buttons">
             <button class="alert-confirm">确定</button>
           </div>
         </div>
       `;
+
+        const titleNode = dialog.querySelector('.alert-content h3');
+        if (title) {
+            titleNode.textContent = title;
+            titleNode.hidden = false;
+        }
+        // 用 textContent 赋值，避免消息里的内容被当成 HTML 执行
+        dialog.querySelector('.alert-message').textContent = message;
 
         document.body.appendChild(dialog);
 
@@ -137,14 +145,21 @@ function showConfirm(message, title) {
 
         dialog.innerHTML = `
         <div class="confirm-content">
-          ${title ? `<h3>${title}</h3>` : ''}
-          <div class="confirm-message">${message}</div>
+          <h3 hidden></h3>
+          <div class="confirm-message"></div>
           <div class="confirm-buttons">
             <button class="confirm-cancel">取消</button>
             <button class="confirm-ok">确定</button>
           </div>
         </div>
       `;
+
+        const titleNode = dialog.querySelector('.confirm-content h3');
+        if (title) {
+            titleNode.textContent = title;
+            titleNode.hidden = false;
+        }
+        dialog.querySelector('.confirm-message').textContent = message;
 
         document.body.appendChild(dialog);
 

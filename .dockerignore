@@ -1,0 +1,9 @@
+# 构建镜像时不要把密钥和本地依赖打进镜像
+node_modules
+.git
+.gitignore
+.env
+.env.local
+config.js
+npm-debug.log*
+.DS_Store
